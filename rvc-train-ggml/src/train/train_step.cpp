@@ -459,7 +459,9 @@ TrainStep* TrainStep::create(const std::string& weights_g, const std::string& we
     ts->buf_g_ = buffer_alloc_graph_tensors(ts->gg_, dev->default_buffer_type());
     if (ts->buf_g_ == nullptr) {
         if (err != nullptr) {
-            *err = "G 图 buffer 分配失败（单 ctx 目标 ≤3.5GiB）";
+            *err = "G 图 buffer 分配失败（traincpp v0.5 已按单段上限自动多段，失败通常是显存不足或"
+                   "单张量超 descriptor 上限；请查上方 traincpp 错误，或降低 bucket/batch/disc_len，"
+                   "或用 --grad-accum 提升有效 batch）";
         }
         cleanup_early();
         return nullptr;
@@ -537,7 +539,7 @@ TrainStep* TrainStep::create(const std::string& weights_g, const std::string& we
     ts->buf_d_ = buffer_alloc_graph_tensors(ts->dg_, dev->default_buffer_type());
     if (ts->buf_d_ == nullptr) {
         if (err != nullptr) {
-            *err = "D 图 buffer 分配失败";
+            *err = "D 图 buffer 分配失败（traincpp v0.5 已自动多段；多为显存不足，请降低 disc_len/batch）";
         }
         cleanup_early();
         return nullptr;
@@ -934,6 +936,14 @@ TrainStepMemory TrainStep::memory() const {
     TrainStepMemory m;
     m.buf_g_bytes = (buf_g_ != nullptr) ? buf_g_->size() : 0;
     m.buf_d_bytes = (buf_d_ != nullptr) ? buf_d_->size() : 0;
+    // traincpp v0.5：能力查询（单段/单张量上限）；CPU 后端返回 SIZE_MAX
+    if (dev_ != nullptr) {
+        BufferType* bt = dev_->default_buffer_type();
+        if (bt != nullptr) {
+            m.max_alloc_bytes  = bt->max_allocation_size();
+            m.max_tensor_bytes = bt->max_tensor_size();
+        }
+    }
     if (ctx_ != nullptr) {
         const ContextMemoryStats s = context_memory_stats(ctx_);
         m.ctx_tensor_bytes     = s.tensor_bytes;

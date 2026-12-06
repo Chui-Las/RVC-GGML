@@ -62,6 +62,10 @@ struct TrainStepLosses {
 struct TrainStepMemory {
     size_t buf_g_bytes = 0;
     size_t buf_d_bytes = 0;
+    // traincpp v0.5 设备能力：单次分配上限 / 单张量上限（SIZE_MAX = 无限制）。
+    // 总量超过 max_alloc_bytes 时库会自动拆成多个底层 Buffer（调用方无需改动）。
+    size_t max_alloc_bytes = 0;
+    size_t max_tensor_bytes = 0;
     size_t ctx_tensor_bytes = 0;
     size_t ctx_persistent_bytes = 0;
     int64_t ctx_tensor_count = 0;

@@ -41,6 +41,16 @@ std::string join_path(const std::string& dir, const std::string& name) {
     return dir + "\\" + name;
 }
 
+// traincpp v0.5 能力查询展示（SIZE_MAX = 后端不声明上限）
+std::string limit_text(size_t bytes) {
+    if (bytes == std::numeric_limits<size_t>::max()) {
+        return "无限制";
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.1f MiB", (double) bytes / (1024.0 * 1024.0));
+    return buf;
+}
+
 double json_num(const common::JsonValue* obj, const char* key, double default_value) {
     const common::JsonValue* v = obj != nullptr ? obj->find(key) : nullptr;
     return (v != nullptr && v->is_number()) ? v->as_number(default_value) : default_value;
@@ -805,6 +815,8 @@ bool Trainer::run(std::string* err) {
                 (double) m.buf_g_bytes / (1024.0 * 1024.0),
                 (double) m.buf_d_bytes / (1024.0 * 1024.0), log_path_.c_str(),
                 ckpt_path_.c_str());
+    std::printf("[trainer] 分配能力：单段上限=%s，单张量上限=%s（v0.5 起总量超单段自动多段）\n",
+                limit_text(m.max_alloc_bytes).c_str(), limit_text(m.max_tensor_bytes).c_str());
     std::printf("[trainer] 步时：首步=%.1f ms 均值=%.1f ms（采样 %lld 步）\n", first_step_ms_,
                 mean_step_ms(), (long long) timed_steps_);
     return true;
@@ -911,6 +923,15 @@ void Trainer::write_run_json() const {
     f << "  \"timed_steps\": " << timed_steps_ << ",\n";
     f << "  \"buf_g_mib\": " << (double) m.buf_g_bytes / (1024.0 * 1024.0) << ",\n";
     f << "  \"buf_d_mib\": " << (double) m.buf_d_bytes / (1024.0 * 1024.0) << ",\n";
+    // traincpp v0.5：-1 = 后端不声明上限；总量超过该值时库自动分段
+    const double max_alloc_mib = (m.max_alloc_bytes == std::numeric_limits<size_t>::max())
+                                     ? -1.0
+                                     : (double) m.max_alloc_bytes / (1024.0 * 1024.0);
+    const double max_tensor_mib = (m.max_tensor_bytes == std::numeric_limits<size_t>::max())
+                                      ? -1.0
+                                      : (double) m.max_tensor_bytes / (1024.0 * 1024.0);
+    f << "  \"max_alloc_mib\": " << max_alloc_mib << ",\n";
+    f << "  \"max_tensor_mib\": " << max_tensor_mib << ",\n";
     f << "  \"ctx_tensor_mib\": " << (double) cm.tensor_bytes / (1024.0 * 1024.0) << ",\n";
     f << "  \"ctx_persistent_mib\": " << (double) cm.persistent_bytes / (1024.0 * 1024.0) << ",\n";
     f << "  \"backend_peak_mib\": " << (double) as.peak_bytes / (1024.0 * 1024.0) << ",\n";

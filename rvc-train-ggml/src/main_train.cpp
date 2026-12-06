@@ -28,6 +28,10 @@
 //   --selftest-trainer            训练循环自检（M5-3，Trainer + checkpoint save→load 往返）：
 //                                 --weights <G> --d-weights <D> --exp <缓存> --out <目录> --steps N
 //                                 [--bucket T] [--batch N] [--disc-len N] [--config <json> 可给 v2 缓存]
+//   --selftest-multiseg          traincpp v0.5 多缓冲回归自检（单段 vs 强制多段逐位一致）：
+//                                 --weights <G> --d-weights <D> --exp <缓存> --out <目录>
+//                                 [--steps N] [--bucket T] [--batch N] [--disc-len N]
+//                                 [--segment-mib N（默认 128；须小于图缓冲总量才会真多段）] [--config <json>]
 //   --train <config.json>         正式训练（M5-3：循环/日志/checkpoint/ExponentialLR；M7：run 段/scratch）：
 //                                 [--exp <缓存>] [--weights <G>|--pretrain-g <G>] [--d-weights <D>|--pretrain-d <D>]
 //                                 [--out <目录>] [--scratch]
@@ -63,6 +67,7 @@
 #include "train/dataset_selftest.h"
 #include "train/grad_accum_selftest.h"
 #include "train/loss_selftest.h"
+#include "train/multiseg_selftest.h"
 #include "train/resume_selftest.h"
 #include "train/scratch_selftest.h"
 #include "train/train_step.h"
@@ -77,6 +82,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -143,17 +149,41 @@ const char* device_type_name(DeviceType t) {
     return "?";
 }
 
+// traincpp v0.5 能力查询：单段分配上限（超出自动多段）/ 单张量上限（不可拆）
+void print_device_caps(Device* d, const char* indent) {
+    BufferType* bt = d != nullptr ? d->default_buffer_type() : nullptr;
+    if (bt == nullptr) {
+        return;
+    }
+    const size_t cap  = bt->max_allocation_size();
+    const size_t tcap = bt->max_tensor_size();
+    char cs[64];
+    char ts[64];
+    if (cap == std::numeric_limits<size_t>::max()) {
+        std::snprintf(cs, sizeof(cs), "无限制");
+    } else {
+        std::snprintf(cs, sizeof(cs), "%.1f MiB", (double) cap / (1024.0 * 1024.0));
+    }
+    if (tcap == std::numeric_limits<size_t>::max()) {
+        std::snprintf(ts, sizeof(ts), "无限制");
+    } else {
+        std::snprintf(ts, sizeof(ts), "%.1f MiB", (double) tcap / (1024.0 * 1024.0));
+    }
+    std::printf("%s单段分配上限=%s 单张量上限=%s（v0.5：总量超单段自动多段）\n", indent, cs, ts);
+}
+
 void print_devices() {
     const size_t n = device_count();
     std::printf("[rvc-train] traincpp 设备数: %zu\n", n);
     for (size_t i = 0; i < n; ++i) {
-        const Device* d = device_get(i);
+        Device* d = device_get(i);
         const DeviceProps& p = d->props();
         std::printf("  [%zu] %s | %s | type=%s | free=%.1f MiB | total=%.1f MiB | unified=%d\n",
                     i, p.name.c_str(), p.description.c_str(), device_type_name(p.type),
                     (double) p.memory_free / (1024.0 * 1024.0),
                     (double) p.memory_total / (1024.0 * 1024.0),
                     p.unified_memory ? 1 : 0);
+        print_device_caps(d, "      ");
     }
 }
 
@@ -197,6 +227,8 @@ int run_train_from_config(const rvc_train::train::TrainerConfig& cfg, int device
         std::printf("[rvc-train] 无可用训练设备\n");
         return 1;
     }
+    std::printf("[rvc-train] 训练设备: %s\n", dev->props().name.c_str());
+    print_device_caps(dev, "[rvc-train] ");
     std::string terr;
     rvc_train::train::Trainer* trainer = rvc_train::train::Trainer::create(cfg, dev, &terr);
     if (trainer == nullptr) {
@@ -710,6 +742,8 @@ int run_main(int argc, char** argv) {
     int64_t cli_export_every  = -1;  // M7-4：-1=未指定
     int64_t cli_snapshot_keep = -1;  // M7-4：-1=未指定
     int64_t cli_save_interval = -1;  // M7-4：-1=未指定
+    bool selftest_multiseg = false;  // M9：traincpp v0.5 多缓冲回归自检
+    int64_t cli_segment_mib = 128;   // M9：强制段大小（MiB，测试钩子）
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--list-devices") == 0) {
@@ -743,6 +777,10 @@ int run_main(int argc, char** argv) {
             selftest_grad_accum = true;
         } else if (std::strcmp(argv[i], "--selftest-resume") == 0) {
             selftest_resume = true;
+        } else if (std::strcmp(argv[i], "--selftest-multiseg") == 0) {
+            selftest_multiseg = true;
+        } else if (std::strcmp(argv[i], "--segment-mib") == 0 && i + 1 < argc) {
+            cli_segment_mib = std::atoll(argv[++i]);
         } else if (std::strcmp(argv[i], "--pre-steps") == 0 && i + 1 < argc) {
             cli_pre_steps = std::atoll(argv[++i]);
         } else if (std::strcmp(argv[i], "--grad-accum") == 0 && i + 1 < argc) {
@@ -827,6 +865,9 @@ int run_main(int argc, char** argv) {
                         "[--selftest-data [--golden DIR] [--exp DIR]] "
                         "[--selftest-trainer [--weights FILE] [--d-weights FILE] [--exp DIR] "
                         "[--out DIR] --steps N [--bucket T] [--batch N] [--disc-len N] [--config FILE]] "
+                        "[--selftest-multiseg [--weights FILE] [--d-weights FILE] [--exp DIR] "
+                        "[--out DIR] [--steps N] [--bucket T] [--batch N] [--disc-len N] "
+                        "[--segment-mib N] [--config FILE]] "
                         "[--selftest-grad-accum [--weights FILE] [--d-weights FILE] [--exp DIR] "
                         "[--bucket T] [--batch N] [--grad-accum K] [--disc-len N]] "
                         "[--selftest-resume [--weights FILE] [--d-weights FILE] [--exp DIR] --out DIR "
@@ -856,7 +897,7 @@ int run_main(int argc, char** argv) {
     const bool any_selftest = selftest_forward || selftest_backward || selftest_loss ||
                               selftest_train_step || selftest_train_loop || selftest_data ||
                               selftest_trainer || spike_train_ctx || selftest_grad_accum ||
-                              selftest_resume;
+                              selftest_resume || selftest_multiseg;
     if (!golden_dir.empty() && !any_selftest) {
         std::printf("[rvc-train] --golden 需要配合 --selftest-forward/--selftest-backward/--selftest-loss/--selftest-train-step/--selftest-data\n");
         return 2;
@@ -867,8 +908,9 @@ int run_main(int argc, char** argv) {
         return 2;
     }
     if (!exp_dir.empty() && !selftest_data && !spike_train_ctx && !train_mode &&
-        !selftest_trainer && !selftest_grad_accum && !interactive_mode && !selftest_resume) {
-        std::printf("[rvc-train] --exp 需要配合 --selftest-data/--spike-train-ctx/--train/--selftest-trainer/--selftest-grad-accum/--interactive/--selftest-resume\n");
+        !selftest_trainer && !selftest_grad_accum && !interactive_mode && !selftest_resume &&
+        !selftest_multiseg) {
+        std::printf("[rvc-train] --exp 需要配合 --selftest-data/--spike-train-ctx/--train/--selftest-trainer/--selftest-grad-accum/--interactive/--selftest-resume/--selftest-multiseg\n");
         return 2;
     }
     if (selftest_data && (golden_dir.empty() || exp_dir.empty())) {
@@ -877,9 +919,9 @@ int run_main(int argc, char** argv) {
     }
     if (!d_weights_path.empty() && !selftest_train_step && !selftest_train_loop &&
         !spike_train_ctx && !train_mode && !selftest_trainer && !selftest_grad_accum &&
-        !interactive_mode && !selftest_resume) {
+        !interactive_mode && !selftest_resume && !selftest_multiseg) {
         std::printf("[rvc-train] --d-weights 需要配合 --selftest-train-step/--selftest-train-loop/"
-                    "--spike-train-ctx/--train/--selftest-trainer/--selftest-grad-accum/--interactive/--selftest-resume\n");
+                    "--spike-train-ctx/--train/--selftest-trainer/--selftest-grad-accum/--interactive/--selftest-resume/--selftest-multiseg\n");
         return 2;
     }
     if (selftest_train_loop && (weights_path.empty() || d_weights_path.empty() ||
@@ -892,9 +934,15 @@ int run_main(int argc, char** argv) {
         std::printf("[rvc-train] --spike-train-ctx 需要 --weights <G> --d-weights <D> --exp <缓存>\n");
         return 2;
     }
+    if (selftest_multiseg && (weights_path.empty() || d_weights_path.empty() || exp_dir.empty() ||
+                              out_dir.empty())) {
+        std::printf("[rvc-train] --selftest-multiseg 需要 --weights <G> --d-weights <D> "
+                    "--exp <缓存> --out <目录>\n");
+        return 2;
+    }
     if (!out_dir.empty() && !train_mode && !selftest_trainer && !export_gguf_mode &&
-        !interactive_mode && !selftest_scratch && !selftest_resume) {
-        std::printf("[rvc-train] --out 需要配合 --train/--selftest-trainer/--export-gguf/--interactive/--selftest-scratch/--selftest-resume\n");
+        !interactive_mode && !selftest_scratch && !selftest_resume && !selftest_multiseg) {
+        std::printf("[rvc-train] --out 需要配合 --train/--selftest-trainer/--export-gguf/--interactive/--selftest-scratch/--selftest-resume/--selftest-multiseg\n");
         return 2;
     }
     if (export_gguf_mode && out_dir.empty()) {
@@ -1036,6 +1084,15 @@ int run_main(int argc, char** argv) {
         Device* dev = pick_device(device_index, device_set);
         return rvc_train::train::run_single_ctx_spike(weights_path, d_weights_path, exp_dir, dev,
                                                       spike_steps, spike_bucket);
+    }
+
+    if (selftest_multiseg) {
+        Device* dev = pick_device(device_index, device_set);
+        const int64_t seg_mib = cli_segment_mib > 0 ? cli_segment_mib : 128;
+        return rvc_train::train::run_multiseg_selftest(
+            weights_path, d_weights_path, exp_dir, out_dir, dev, steps_set ? spike_steps : 3,
+            bucket_set ? spike_bucket : 384, cli_batch > 0 ? cli_batch : 1,
+            cli_disc_len >= 0 ? cli_disc_len : 1024, seg_mib * 1024 * 1024, base_config_path);
     }
 
     if (selftest_trainer) {

@@ -3,7 +3,7 @@
 纯 C++ / [ggml](https://github.com/ggml-org/ggml) 实现的 [RVC（Retrieval-based-Voice-Conversion）](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI)**训练 + 推理**，无需 CUDA——**AMD / Intel / NVIDIA 显卡通过 Vulkan 均可加速**，无独显也可 CPU 运行。
 
 - **rvc-ggml**：推理。把 Python/PyTorch 的 RVC 推理链路（HuBERT 特征 → RMVPE 变调 → VITS 合成 → FAISS 检索）完整移植为 C++ + ggml，模型以 GGUF 格式分发。
-- **rvc-train-ggml**：训练。基于 [train.cpp](https://github.com/Chui-Las/train.cpp) v0.4.0（C++ 深度学习训练库，autograd + Vulkan 后端，设备端优化器 + device-local 训练缓冲）实现 RVC 的预处理、GAN 训练循环与推理模型导出，与 rvc-ggml 形成"训练 → 导出 GGUF → 推理"的闭环。
+- **rvc-train-ggml**：训练。基于 [train.cpp](https://github.com/Chui-Las/train.cpp) v0.5（C++ 深度学习训练库，autograd + Vulkan 后端，设备端优化器 + device-local 训练缓冲 + **多缓冲分配**：单次分配上限不再约束训练缓冲总量，超过时自动拆多段，实际上限 = 显存容量）实现 RVC 的预处理、GAN 训练循环与推理模型导出，与 rvc-ggml 形成"训练 → 导出 GGUF → 推理"的闭环。
 
 > 设计目标：输出与 Python 原版数值/听感一致（导出模型严格自检 corr=1.0000，端到端 corr ≥ 0.999）。
 
@@ -21,7 +21,8 @@
 - Windows 10/11 x64（当前验证的主平台）
 - CMake ≥ 3.20、MSVC（Visual Studio C++ 工具集）、Ninja
 - [Vulkan SDK](https://vulkan.lunarg.com/)（含 glslc；不装则自动回退纯 CPU）
-- 支持 Vulkan 1.2 的 GPU（显存/共享内存 ≥ 4GB 起步）；无 GPU 可用 CPU 后端
+- 支持 Vulkan 1.2 的 GPU（显存/共享内存 ≥ 4GB 起步；训练缓冲超过单次分配上限时**自动拆多段**，
+  总量上限 = 显存容量，单张量另受驱动 `maxStorageBufferRange` 约束）；无 GPU 可用 CPU 后端
 
 ## 构建
 
@@ -118,6 +119,10 @@ rvc-train.exe --interactive
 - 训练侧自 train.cpp v0.4.0 起，Vulkan 计算缓冲默认优先 device-local（独显真显存 +
   共享 staging / 可映射 device-local / host-visible 回退）；旧驱动或排查时可设
   `TRC_VK_HOST_MEMORY=1` 回退 host-visible。
+- 训练侧自 train.cpp **v0.5** 起采用**多缓冲分配**：单个 Context / Graph / 优化器状态块的计算缓冲
+  总量可超过驱动的单次分配上限（Intel/Arc 常见 4094.9 MiB），超出时自动拆多段，总量上限改为
+  **显存容量**（单张量仍受 `maxStorageBufferRange` 限制，Intel/Arc 1024 MiB；RVC 张量远小于此）。
+  启动日志会打印 `单段分配上限=… 单张量上限=…`；`--selftest-multiseg` 可验证单段与多段数值逐位一致。
 - 长时间训练建议设 `TRC_VK_CHUNK_NODES=64`（分批提交，缓解部分独显驱动的 TDR /
   设备丢失）；`TRC_OPT_HOST=1` 仅用于强制主机优化器做 A/B 对比。
 
@@ -128,7 +133,7 @@ rvc-train.exe --interactive
 本项目依赖/参考了以下优秀的开源项目，各自许可证见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)：
 
 - [ggml](https://github.com/ggml-org/ggml)（MIT）—— 推理后端
-- [train.cpp](https://github.com/Chui-Las/train.cpp)（MIT）—— C++ 深度学习训练库（v0.4.0，submodule）
+- [train.cpp](https://github.com/Chui-Las/train.cpp)（MIT）—— C++ 深度学习训练库（v0.5，submodule）
 - [RVC](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI)（MIT）—— 语义基准与模型生态
 - [dr_wav](https://github.com/mackron/dr_libs)（MIT-0 / Unlicense）与
   [pocketfft](https://github.com/mreineck/pocketfft)（BSD-3）—— vendored 单头库

@@ -125,6 +125,7 @@ add_executable(rvc-train
     src/train/loss_selftest.cpp      
     src/train/dataset_selftest.cpp
     src/train/train_step_selftest.cpp
+    src/train/multiseg_selftest.cpp
     src/train/trainer.cpp
     src/train/trainer_selftest.cpp
     src/train/resume_meta.cpp

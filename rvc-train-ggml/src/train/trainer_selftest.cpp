@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -21,6 +22,16 @@ bool finite6(const TrainStepLosses& L) {
     return std::isfinite(L.loss_disc) && std::isfinite(L.loss_gen_all) &&
            std::isfinite(L.loss_gen) && std::isfinite(L.loss_fm) &&
            std::isfinite(L.loss_mel) && std::isfinite(L.loss_kl);
+}
+
+// traincpp v0.5 能力展示（SIZE_MAX = 无限制）
+std::string limit_text(size_t bytes) {
+    if (bytes == std::numeric_limits<size_t>::max()) {
+        return "无限制";
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.1f MiB", (double) bytes / (1024.0 * 1024.0));
+    return buf;
 }
 
 double max_abs6(const TrainStepLosses& a, const TrainStepLosses& b) {
@@ -103,6 +114,8 @@ int run_trainer_selftest(const std::string& weights_g, const std::string& weight
                     (long long) a->steps_per_epoch(),
                     (double) m.buf_g_bytes / (1024.0 * 1024.0),
                     (double) m.buf_d_bytes / (1024.0 * 1024.0));
+        std::printf("[trainer-selftest] A：分配能力 单段上限=%s 单张量上限=%s（超单段自动多段）\n",
+                    limit_text(m.max_alloc_bytes).c_str(), limit_text(m.max_tensor_bytes).c_str());
     }
     for (int64_t i = 0; i < steps; ++i) {
         if (!a->run_one_step(&err)) {

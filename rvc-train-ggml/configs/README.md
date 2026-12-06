@@ -29,8 +29,10 @@
 v1-40k-f0 / v2-48k-f0 默认：`batch_size=1, bucket=384, disc_len=12800`，
 训练后端默认 `TRC_VK_CHUNK_NODES=64`。该组默认值按 4 GB 级显存/共享内存的 GPU 保守设定：
 
-- 单个 `VkBuffer` / 存储范围仍受驱动硬限（启动日志会打印实际 `maxBufferSize` /
-  `maxStorageBufferRange`，常见 4096 MiB）；`batch ≥ 2` 配大 `bucket/disc_len` 可能超限，默认不启用；
+- 单次分配上限（启动日志会打印 `单段分配上限` / `单张量上限`，Intel/Arc 常见 4094.9 / 1024 MiB）
+  **只约束单段**：v0.5 起超限缓冲自动拆多段，总量上限变为**显存容量**（8 GiB 实测
+  `B=2/T=768/d=6400`、`buf_g` 4505.8 MiB 可训；B=4 需 ≥10 GiB）；`batch ≥ 2` 配大
+  `bucket/disc_len` 默认仍不启用；
 - train.cpp v0.4.0 起训练缓冲默认优先 device-local（独显真显存 + 共享 staging /
   可映射 device-local / host-visible 回退），不再固定占用系统内存；显存不足或旧驱动可用
   `TRC_VK_HOST_MEMORY=1` 回退 host-visible；
